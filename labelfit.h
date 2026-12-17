@@ -14,6 +14,35 @@ struct Fonts {
     int tinyHeight {12};
     int priceHeight {32};
     int lineGap {0};
+    /// Effective character width in dots for each role (wrapping depends on
+    /// it, and it scales with the chosen font size).
+    int bannerCharWidth {8};
+    int bodyCharWidth {12};
+    int tinyCharWidth {8};
+    int priceCharWidth {12};
+};
+
+/// One printable font size: the protocol font id plus the scaling factors and
+/// the resulting glyph metrics in dots. `fontIndex < 0` means "the caller's
+/// default font at this size" (used by the preview and as the fallback when a
+/// command set has no scalable font).
+struct ScaledFont {
+    int fontIndex {-1};
+    int scaleX {1};
+    int scaleY {1};
+    int charWidth {0};
+    int lineHeight {0};
+    int lineGap {0};
+};
+
+/// Sizes the printer language can actually produce for each dispensing role.
+/// Lists may be in any order; an empty list falls back to the base `Fonts`
+/// metrics (the old fixed-size behaviour).
+struct FontChoices {
+    std::vector<ScaledFont> banner;
+    std::vector<ScaledFont> body;
+    std::vector<ScaledFont> tiny;
+    std::vector<ScaledFont> qty;
 };
 
 struct Options {
@@ -30,6 +59,17 @@ struct Options {
     /// width. 0 means "unknown" (the settings preview) and asks for two lines.
     /// A QR code that would squeeze the name below that is shrunk instead.
     int nameLinesNeeded {0};
+
+    // Dispensing content, wrapped at the chosen font size. Empty strings mean
+    // "no text" (one line is still reserved for a required block).
+    std::string patientName;
+    std::string itemName;
+    std::string instruction;
+    std::string warningText;
+    std::string poisonText;
+    std::string dateText;
+    std::string expiryText;
+    std::string qtyText;
 };
 
 struct Result {
@@ -68,6 +108,36 @@ struct Result {
     int poisonHeight {0};
     int contentHeight {0};
 
+    /// Dispensing block positions (dots from the top of the printable area).
+    int dateTop {0};
+    int expiryTop {0};
+    int patientTop {0};
+    int itemTop {0};
+    int separatorTop {0};
+    int instructionTop {0};
+    int warningTop {0};
+    int poisonTop {0};
+
+    /// Dispensing block sizes and wrapped line counts.
+    int bannerLineHeight {0};
+    int bodyLineHeight {0};
+    int tinyLineHeight {0};
+    int patientLines {0};
+    int itemLines {0};
+    int warningLines {0};
+    int poisonLines {0};
+    int patientHeight {0};
+    int itemHeight {0};
+    int instructionHeight {0};
+    int separatorHeight {0};
+
+    /// Chosen font options for the dispensing blocks.
+    ScaledFont bannerFont;
+    ScaledFont bodyFont;
+    ScaledFont tinyFont;
+    ScaledFont qtyFont;
+    int scalePercent {100};
+
     /// Human-readable list of optional blocks that no longer fit.
     std::vector<std::string> dropped;
 };
@@ -81,6 +151,19 @@ Result Compute(int widthDots, int heightDots, const Fonts& fonts, const Options&
 /// Dispensing label: patient, item, instruction, quantity/barcode and the
 /// mandatory warning / controlled-drug lines. The warning and poison line are
 /// never dropped: if they cannot fit, `refused` is set.
+///
+/// With `choices` the layout picks the largest font size that fits (wrapping
+/// the text at that size, down to a physical legibility floor and up to twice
+/// the base height). Without it the base `Fonts` metrics are used once.
 Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, const Options& options);
+Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, const Options& options,
+                         const FontChoices& choices);
+
+/// Continuous size ladder around the base metrics, used by the settings
+/// preview and tests where no printer language is involved.
+FontChoices MakeScaledChoices(const Fonts& fonts);
+
+/// Word-wrap identical to the printer's Text() wrapping. Returns the lines.
+std::vector<std::string> WrapString(const std::string& str, int nCharPerLine);
 
 }  // namespace LabelFit
