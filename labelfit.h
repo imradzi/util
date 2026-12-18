@@ -72,12 +72,11 @@ struct Options {
     std::string qtyText;
 
     // Supplier block (parsed from the receipt header) and the remaining
-    // dispensing fields.
+    // dispensing fields. The address is the header rows concatenated into one
+    // line; the medicine name already carries generic, strength and form.
     std::string supplierName;
     std::string supplierAddress;
-    std::string supplierContact;   // "Tel: ...  SSM: ..."
     std::string referenceText;
-    std::string medicineDetail;    // "Generic: ...  Strength: ...  Form: ..."
     std::string externalText;      // FOR EXTERNAL USE ONLY / NOT TO BE TAKEN
     std::string externalTextMs;    // UNTUK GUNAAN LUAR SAHAJA / JANGAN TELAN
     /// Pre-printed label: an empty patient/reference/date leaves a ruled blank
@@ -133,9 +132,7 @@ struct Result {
     int warningTop {0};
     int poisonTop {0};
     int supplierAddressTop {0};
-    int supplierContactTop {0};
     int refTop {0};
-    int medicineDetailTop {0};
     int externalTop {0};
 
     /// Dispensing block sizes and wrapped line counts.
@@ -153,14 +150,10 @@ struct Result {
     int separatorHeight {0};
     int supplierAddressLines {0};
     int supplierAddressHeight {0};
-    int supplierContactLines {0};
-    int supplierContactHeight {0};
     int dateLines {0};
     int dateHeight {0};
     int refLines {0};
     int refHeight {0};
-    int medicineDetailLines {0};
-    int medicineDetailHeight {0};
     int expiryLines {0};
     int expiryHeight {0};
     int externalLines {0};

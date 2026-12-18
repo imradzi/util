@@ -251,20 +251,16 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
                               ? static_cast<int>(std::lround(100.0 * spec.bodyFont.lineHeight / fonts.bodyHeight))
                               : 100;
 
-    // Supplier block: outlet name (banner) plus the address and contact lines
-    // parsed from the receipt header.
+    // Supplier block: outlet name (banner) plus the receipt-header rows
+    // concatenated into one address line.
     const int bannerLines = options.supplierName.empty()
                                 ? 1
                                 : std::max(1, WrapCount(options.supplierName, bannerCharsPerLine));
     const int supplierAddressLines = options.supplierAddress.empty()
                                          ? 0
                                          : std::max(1, WrapCount(options.supplierAddress, tinyCharsPerLine));
-    const int supplierContactLines = options.supplierContact.empty()
-                                         ? 0
-                                         : std::max(1, WrapCount(options.supplierContact, tinyCharsPerLine));
     const int bannerHeight = BlockHeight(bannerLines, spec.bannerFont) + 2;
     const int supplierAddressHeight = BlockHeight(supplierAddressLines, spec.tinyFont);
-    const int supplierContactHeight = BlockHeight(supplierContactLines, spec.tinyFont);
 
     // Patient, date and reference lines. Empty text on a pre-printed label
     // still reserves a full line to write on by hand (the patient line is a
@@ -287,9 +283,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     const int itemLines = options.itemName.empty()
                               ? 1
                               : std::max(1, WrapCount(options.itemName, charsPerLine));
-    const int medicineDetailLines = options.medicineDetail.empty()
-                                        ? 0
-                                        : std::max(1, WrapCount(options.medicineDetail, tinyCharsPerLine));
     int instructionLines = 0;
     if (!options.instruction.empty()) {
         instructionLines = std::max(1, WrapCount(options.instruction, charsPerLine));
@@ -323,7 +316,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     const int dateHeight = BlockHeight(dateLines, spec.bodyFont);
     const int refHeight = BlockHeight(refLines, spec.bodyFont);
     const int itemHeight = BlockHeight(itemLines, spec.bodyFont);
-    const int medicineDetailHeight = BlockHeight(medicineDetailLines, spec.tinyFont);
     const int instructionHeight = BlockHeight(instructionLines, spec.bodyFont);
     const int expiryHeight = BlockHeight(expiryLines, spec.tinyFont);
     const int poisonHeight = BlockHeight(poisonLines, spec.bodyFont);
@@ -334,8 +326,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     result.bannerHeight = bannerHeight;
     result.supplierAddressLines = supplierAddressLines;
     result.supplierAddressHeight = supplierAddressHeight;
-    result.supplierContactLines = supplierContactLines;
-    result.supplierContactHeight = supplierContactHeight;
     result.patientLines = patientLines;
     result.patientHeight = patientHeight;
     result.dateLines = dateLines;
@@ -344,8 +334,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     result.refHeight = refHeight;
     result.itemLines = itemLines;
     result.itemHeight = itemHeight;
-    result.medicineDetailLines = medicineDetailLines;
-    result.medicineDetailHeight = medicineDetailHeight;
     result.instructionLines = instructionLines;
     result.instructionHeight = instructionHeight;
     result.expiryLines = expiryLines;
@@ -371,10 +359,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
         result.supplierAddressTop = y;
         y += supplierAddressHeight + gap;
     }
-    if (supplierContactLines > 0) {
-        result.supplierContactTop = y;
-        y += supplierContactHeight + gap;
-    }
     if (options.hasPatient) {
         result.patientTop = y;
         y += patientHeight + gap;
@@ -385,10 +369,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     y += refHeight + gap;
     result.itemTop = y;
     y += itemHeight + gap;
-    if (medicineDetailLines > 0) {
-        result.medicineDetailTop = y;
-        y += medicineDetailHeight + gap;
-    }
     result.separatorTop = y;
     y += kSeparatorHeight + gap;
     if (instructionLines > 0) {
