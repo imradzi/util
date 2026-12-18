@@ -70,6 +70,21 @@ struct Options {
     std::string dateText;
     std::string expiryText;
     std::string qtyText;
+
+    // Supplier block (parsed from the receipt header) and the remaining
+    // dispensing fields.
+    std::string supplierName;
+    std::string supplierAddress;
+    std::string supplierContact;   // "Tel: ...  SSM: ..."
+    std::string referenceText;
+    std::string medicineDetail;    // "Generic: ...  Strength: ...  Form: ..."
+    std::string externalText;      // FOR EXTERNAL USE ONLY / NOT TO BE TAKEN
+    std::string externalTextMs;    // UNTUK GUNAAN LUAR SAHAJA / JANGAN TELAN
+    /// Pre-printed label: an empty patient/reference/date leaves a ruled blank
+    /// line for handwriting at the counter.
+    bool patientBlank {false};
+    bool dateBlank {false};
+    bool referenceBlank {false};
 };
 
 struct Result {
@@ -117,11 +132,17 @@ struct Result {
     int instructionTop {0};
     int warningTop {0};
     int poisonTop {0};
+    int supplierAddressTop {0};
+    int supplierContactTop {0};
+    int refTop {0};
+    int medicineDetailTop {0};
+    int externalTop {0};
 
     /// Dispensing block sizes and wrapped line counts.
     int bannerLineHeight {0};
     int bodyLineHeight {0};
     int tinyLineHeight {0};
+    int bannerLines {0};
     int patientLines {0};
     int itemLines {0};
     int warningLines {0};
@@ -130,6 +151,22 @@ struct Result {
     int itemHeight {0};
     int instructionHeight {0};
     int separatorHeight {0};
+    int supplierAddressLines {0};
+    int supplierAddressHeight {0};
+    int supplierContactLines {0};
+    int supplierContactHeight {0};
+    int dateLines {0};
+    int dateHeight {0};
+    int refLines {0};
+    int refHeight {0};
+    int medicineDetailLines {0};
+    int medicineDetailHeight {0};
+    int expiryLines {0};
+    int expiryHeight {0};
+    int externalLines {0};
+    int externalEnLines {0};
+    int externalMsLines {0};
+    int externalHeight {0};
 
     /// Chosen font options for the dispensing blocks.
     ScaledFont bannerFont;
