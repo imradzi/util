@@ -211,32 +211,34 @@ int BlockHeight(int lines, const LabelFit::ScaledFont& f) {
 
 struct DispensingSpec {
     LabelFit::ScaledFont bannerFont;
+    LabelFit::ScaledFont itemFont;
     LabelFit::ScaledFont bodyFont;
     LabelFit::ScaledFont tinyFont;
     LabelFit::ScaledFont qtyFont;
-    int barcodeHeight {20};
 };
 
-/// Lay out one fixed font/barcode combination. Every block is printed; an
-/// optional block (expiry, warning, poison, external-use) is absent only when
-/// its content is not set. `refused` is set when the required height exceeds
-/// the printable height (positions stay unset then).
+/// Lay out one fixed font combination. Every block is printed; an optional
+/// block (expiry, warning, poison, external-use) is absent only when its
+/// content is not set. `refused` is set when the required height exceeds the
+/// printable height (positions stay unset then).
 ///
 /// Layout, top to bottom:
 ///   1. outlet name banner (full width, reversed)
 ///   2. header band   - left: address wrapped, right top: date, right bottom: ref
 ///   3. patient line  (full width)
-///   4. items band    - left: item name, right top: qty + packing, right bottom: expiry
-///   5. separator
-///   6. instruction
-///   7. warning box
-///   8. footer        - controlled-drug line / external-use warning (reversed)
-///   9. quantity barcode pinned to the bottom edge
+///   4. small separator rule between the patient and the item band
+///   5. items band    - left: item name (bigger font), right top: qty + packing,
+///                      right bottom: expiry
+///   6. separator
+///   7. instruction
+///   8. warning box
+///   9. footer        - controlled-drug line / external-use warning (reversed)
 LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit::Fonts& fonts,
                                   const LabelFit::Options& options, const DispensingSpec& spec,
                                   int gap) {
     LabelFit::Result result;
     const int bodyW = std::max(1, spec.bodyFont.charWidth);
+    const int itemW = std::max(1, spec.itemFont.charWidth);
     const int tinyW = std::max(1, spec.tinyFont.charWidth);
     const int bannerW = std::max(1, spec.bannerFont.charWidth);
     const int bannerCharsPerLine = std::max(1, widthDots / bannerW);
@@ -244,6 +246,7 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
 
     result.gap = gap;
     result.bannerFont = spec.bannerFont;
+    result.itemFont = spec.itemFont;
     result.bodyFont = spec.bodyFont;
     result.tinyFont = spec.tinyFont;
     result.qtyFont = spec.qtyFont;
@@ -278,7 +281,7 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     // Full-width blocks (patient, instruction, footer) wrap at the label
     // width; only the item name wraps inside the items band's left column.
     const int fullCharsPerLine = std::max(1, widthDots / bodyW);
-    const int itemCharsPerLine = std::max(1, leftWidth / bodyW);
+    const int itemCharsPerLine = std::max(1, leftWidth / itemW);
     const int leftTinyChars = std::max(1, leftWidth / tinyW);
     const int rightTinyChars = std::max(1, rightColumnWidth / tinyW);
     const int tinyGap = std::max(1, spec.tinyFont.lineGap);
@@ -319,11 +322,12 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
         if (options.patientBlank) patientHeight += std::max(2, spec.bodyFont.lineHeight / 2);
     }
 
-    // ---- Items band: item name (left) | qty + packing / expiry (right) -----
+    // ---- Items band: item name (left, bigger font) | qty + packing / expiry
+    // (right, tiny) ----------------------------------------------------------
     const int itemLines = options.itemName.empty()
                               ? 1
                               : std::max(1, WrapCount(options.itemName, itemCharsPerLine));
-    const int itemHeight = BlockHeight(itemLines, spec.bodyFont);
+    const int itemHeight = BlockHeight(itemLines, spec.itemFont);
     const int qtyLines = options.qtyText.empty()
                              ? 1
                              : std::max(1, WrapCount(options.qtyText, rightTinyChars));
@@ -397,9 +401,8 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     result.externalHeight = externalHeight;
     result.separatorHeight = kSeparatorHeight;
     result.nameBlockHeight = patientHeight;  // patient block (legacy field)
-    result.barcodeHeight = spec.barcodeHeight;
 
-    // ---- Top stack, top-down ------------------------------------------------
+    // ---- Everything stacks from the top; the label has no barcode footer ----
     int y = 0;
     result.bannerTop = y;
     y += bannerHeight + gap;
@@ -412,6 +415,8 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
         result.patientTop = y;
         y += patientHeight + gap;
     }
+    result.patientSeparatorTop = y;
+    y += kSeparatorHeight + gap;
     result.itemBandTop = y;
     result.itemTop = y;
     result.qtyTop = y;
@@ -423,35 +428,24 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
         result.instructionTop = y;
         y += instructionHeight + gap;
     }
-    const int topEnd = y;
+    if (options.hasWarning) {
+        result.warningTop = y;
+        y += warningHeight + gap;
+    }
+    if (options.isPoison) {
+        result.poisonTop = y;
+        y += poisonHeight + gap;
+    }
+    if (externalLines > 0) {
+        result.externalTop = y;
+        y += externalHeight + gap;
+    }
 
-    // ---- Bottom stack (bottom-anchored, top-down: warning box, footer, bar) -
-    int bottomNeed = spec.barcodeHeight;
-    if (options.hasWarning) bottomNeed += gap + warningHeight;
-    if (options.isPoison) bottomNeed += gap + poisonHeight;
-    if (externalLines > 0) bottomNeed += gap + externalHeight;
-
-    const int totalRequired = topEnd + bottomNeed;
-    result.contentHeight = totalRequired;
-    if (totalRequired > heightDots) {
+    result.contentHeight = y;
+    if (y > heightDots) {
         result.refused = true;
         return result;
     }
-
-    int stackTop = heightDots - bottomNeed;
-    if (options.hasWarning) {
-        result.warningTop = stackTop;
-        stackTop += warningHeight + gap;
-    }
-    if (options.isPoison) {
-        result.poisonTop = stackTop;
-        stackTop += poisonHeight + gap;
-    }
-    if (externalLines > 0) {
-        result.externalTop = stackTop;
-        stackTop += externalHeight + gap;
-    }
-    result.barcodeTop = heightDots - spec.barcodeHeight;
     return result;
 }
 
@@ -522,8 +516,9 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
     }
 
     auto pickNearest = [&](const std::vector<ScaledFont>& list, int baseW, int baseH, int baseGap,
-                           double ratio, int minLine) -> ScaledFont {
-        const int maxLine = maxLineFor(baseH, minLine);
+                           double ratio, int minLine, double maxLineScale = 1.0) -> ScaledFont {
+        const int maxLine =
+            static_cast<int>(std::lround(maxLineFor(baseH, minLine) * maxLineScale));
         const double target = std::max(1, baseH) * ratio;
         const ScaledFont* best = nullptr;
         double bestDiff = 0;
@@ -540,13 +535,8 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
         return fallbackFor(baseW, baseH, baseGap, ratio);
     };
 
-    // Every block is required; only the font size and the barcode height are
-    // reduced before the label is refused.
-    const int fullBarcode = ClampInt(static_cast<int>(std::lround(heightDots * 0.12)), 20, 48);
-    std::vector<int> barcodes;
-    for (int b = fullBarcode; b > 20; b -= 4) barcodes.push_back(b);
-    barcodes.push_back(20);
-
+    // Every block is required; only the font sizes are reduced before the
+    // label is refused. (There is no barcode on the dispensing label.)
     const int gap = GapFor(widthDots, heightDots);
     Result chosen;
     bool haveChosen = false;
@@ -560,26 +550,29 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
         DispensingSpec spec;
         spec.bodyFont = body;
         // The outlet name header is the biggest text on the label: aim for
-        // 1.75x the chosen body height (the banner ladder caps at 2x body).
+        // 1.75x the chosen body height (the banner ladder caps at 2x body);
+        // the item name is the second biggest, at ~1.25x the body height.
         constexpr double kBannerScale = 1.75;
+        constexpr double kItemScale = 1.25;
         spec.bannerFont = pickNearest(choices.banner, fonts.bannerCharWidth, fonts.bodyHeight, 0,
                                       ratio * kBannerScale, minTinyLine);
+        // The item name is the second biggest text on the label (after the
+        // outlet banner); its cap is raised by the same factor so it stays
+        // bigger than the body text even when the body is already enlarged.
+        spec.itemFont = pickNearest(choices.body, fonts.bodyCharWidth, fonts.bodyHeight,
+                                    fonts.lineGap, ratio * kItemScale, minBodyLine, kItemScale);
         spec.tinyFont = pickNearest(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0,
                                     ratio, minTinyLine);
         spec.qtyFont = pickNearest(choices.qty, fonts.bodyCharWidth, fonts.bodyHeight,
                                    fonts.lineGap, ratio, minBodyLine);
-        for (int barcode : barcodes) {
-            spec.barcodeHeight = barcode;
-            Result attempt = LayoutDispensing(widthDots, heightDots, fonts, options, spec, gap);
-            lastAttempt = attempt;
-            haveLast = true;
-            if (!attempt.refused) {
-                chosen = attempt;
-                haveChosen = true;
-                break;
-            }
+        Result attempt = LayoutDispensing(widthDots, heightDots, fonts, options, spec, gap);
+        lastAttempt = attempt;
+        haveLast = true;
+        if (!attempt.refused) {
+            chosen = attempt;
+            haveChosen = true;
+            break;
         }
-        if (haveChosen) break;
     }
 
     if (!haveChosen) {
@@ -600,8 +593,6 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
     }
 
     std::vector<std::string> messages;
-    if (chosen.barcodeHeight < fullBarcode)
-        messages.emplace_back("barcode height reduced to fit the dispensing label");
     if (chosen.scalePercent < 100)
         messages.emplace_back("font reduced to " + std::to_string(chosen.scalePercent) +
                               "% to fit the label");

@@ -140,6 +140,7 @@ struct Result {
     int dateTop {0};
     int expiryTop {0};
     int patientTop {0};
+    int patientSeparatorTop {0};  // small rule between the patient and item band
     int itemTop {0};
     int separatorTop {0};
     int instructionTop {0};
@@ -175,8 +176,10 @@ struct Result {
     int externalMsLines {0};
     int externalHeight {0};
 
-    /// Chosen font options for the dispensing blocks.
+    /// Chosen font options for the dispensing blocks. `itemFont` is bigger than
+    /// the body font so the item name stands out.
     ScaledFont bannerFont;
+    ScaledFont itemFont;
     ScaledFont bodyFont;
     ScaledFont tinyFont;
     ScaledFont qtyFont;
