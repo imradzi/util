@@ -157,16 +157,13 @@ Result Compute(int widthDots, int heightDots, const Fonts& fonts, const Options&
     }
 }
 
-std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
-    std::vector<std::string> res;
-    if (str.empty()) return res;
-    nCharPerLine = std::max(1, nCharPerLine);
-    // Every whitespace run - CRLF, tabs, repeated spaces - collapses to one
-    // space: label text is drawn as single-line printer commands, so a line
-    // break inside the text (a pasted receipt header, Enter in the dosage
-    // warning) must flow as a space instead of reaching the printer, and the
-    // address has to wrap at the label width rather than at the breaks of its
-    // source.
+namespace {
+
+/// Every whitespace run - CRLF, tabs, repeated spaces - collapses to one
+/// space: label text is drawn as single-line printer commands, so a line
+/// break inside the text (a pasted receipt header, Enter in the dosage
+/// warning) must flow as a space instead of reaching the printer.
+std::string NormalizeSpaces(const std::string& str) {
     std::string text;
     text.reserve(str.size());
     for (char ch : str) {
@@ -178,6 +175,16 @@ std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
         }
     }
     while (!text.empty() && text.back() == ' ') text.pop_back();
+    return text;
+}
+
+}  // namespace
+
+std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
+    std::vector<std::string> res;
+    if (str.empty()) return res;
+    nCharPerLine = std::max(1, nCharPerLine);
+    const std::string text = NormalizeSpaces(str);
     if (text.empty()) return res;
     int currLen = 0;
     std::string currStr, buf, prevDelim;
@@ -215,11 +222,102 @@ std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
     return res;
 }
 
+const GlyphMetrics& TriumvirateBoldCondensed() {
+    // Advances in 1/1000 of the cell width (em), ASCII 32..126: the
+    // Arial-Narrow-Bold-compatible metrics of Liberation Sans Narrow Bold,
+    // which match the Argox font "0" printout. Digits are 456, space 228,
+    // capitals 501-774 ('W' is the widest letter, '@' the widest glyph 800).
+    static const GlyphMetrics metrics = [] {
+        GlyphMetrics m;
+        static const unsigned short kAscii[] = {
+            228, 273, 389, 456, 456, 729, 592, 195,   // ! " # $ % & '
+            273, 273, 319, 479, 228, 273, 228, 228,   // ( ) * + , - . /
+            456, 456, 456, 456, 456, 456, 456, 456,   // 0..7
+            456, 456, 273, 273, 479, 479, 479, 501,   // 8 9 : ; < = > ?
+            800, 592, 592, 592, 592, 547, 501, 638,   // @ A B C D E F G
+            592, 228, 456, 592, 501, 683, 592, 638,   // H I J K L M N O
+            547, 638, 592, 547, 501, 592, 547, 774,   // P Q R S T U V W
+            547, 547, 501, 273, 228, 273, 479, 456,   // X Y Z [ \ ] ^ _
+            273, 456, 501, 456, 501, 456, 273, 501,   // ` a b c d e f g
+            501, 228, 228, 456, 228, 729, 501, 501,   // h i j k l m n o
+            501, 501, 319, 456, 273, 501, 456, 638,   // p q r s t u v w
+            456, 456, 410, 319, 230, 319, 479          // x y z { | } ~
+        };
+        for (int i = 0; i < 95; ++i) m.advance[32 + i] = kAscii[i];
+        // Control codes and DEL are never printed; give them the digit width
+        // so they cannot under-measure. Non-ASCII bytes use `other`.
+        for (int i = 0; i < 32; ++i) m.advance[i] = 456;
+        m.advance[127] = 456;
+        m.other = 501;
+        return m;
+    }();
+    return metrics;
+}
+
+double GlyphAdvance(char ch, const ScaledFont& font) {
+    const double cell = static_cast<double>(std::max(1, font.charWidth));
+    if (!font.glyphs) return cell;
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    const unsigned short permille = uc < 128 ? font.glyphs->advance[uc] : font.glyphs->other;
+    return cell * std::max<unsigned short>(1, permille) / 1000.0;
+}
+
+double TextWidth(const std::string& text, const ScaledFont& font) {
+    double width = 0.0;
+    for (char ch : text) width += GlyphAdvance(ch, font);
+    return width;
+}
+
+std::vector<std::string> WrapText(const std::string& str, int widthDots, const ScaledFont& font) {
+    std::vector<std::string> lines;
+    const std::string text = NormalizeSpaces(str);
+    if (text.empty()) return lines;
+    const double limit = std::max(1.0, static_cast<double>(widthDots));
+    std::string line;
+    auto flush = [&]() {
+        if (!line.empty()) {
+            lines.push_back(line);
+            line.clear();
+        }
+    };
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t end = text.find(' ', pos);
+        if (end == std::string::npos) end = text.size();
+        std::string word = text.substr(pos, end - pos);
+        pos = end + 1;
+        // A word wider than a line on its own is broken between characters.
+        while (TextWidth(word, font) > limit) {
+            size_t take = 1;
+            while (take < word.size() &&
+                   TextWidth(word.substr(0, take + 1), font) <= limit) {
+                ++take;
+            }
+            if (take >= word.size()) break;
+            flush();
+            lines.push_back(word.substr(0, take));
+            word.erase(0, take);
+        }
+        if (word.empty()) continue;
+        if (line.empty()) {
+            line = word;
+        } else if (TextWidth(line + " " + word, font) <= limit) {
+            line += " " + word;
+        } else {
+            flush();
+            line = word;
+        }
+    }
+    flush();
+    return lines;
+}
+
 namespace {
 
-int WrapCount(const std::string& text, int charPerLine) {
+/// Lines `text` occupies when wrapped to `widthDots` at `font`.
+int LineCount(const std::string& text, int widthDots, const LabelFit::ScaledFont& font) {
     if (text.empty()) return 0;
-    return static_cast<int>(LabelFit::WrapString(text, charPerLine).size());
+    return static_cast<int>(LabelFit::WrapText(text, widthDots, font).size());
 }
 
 int BlockHeight(int lines, const LabelFit::ScaledFont& f) {
@@ -236,33 +334,29 @@ struct DispensingSpec {
     LabelFit::ScaledFont qtyFont;
 };
 
-/// Longest Date/Ref/Qty/Expiry string in characters - what the right column
-/// has to hold.
-int DispensingRightChars(const LabelFit::Options& options) {
-    int rightChars = 0;
-    auto needChars = [&](const std::string& text) {
-        rightChars = std::max(rightChars, static_cast<int>(text.size()));
+/// Width in dots of the widest right-column text (Date / Ref / Qty / Expiry)
+/// at `tiny` - measured from the glyph advances, not estimated from a
+/// character count.
+int RightColumnNeeded(const LabelFit::Options& options, const LabelFit::ScaledFont& tiny) {
+    int need = 0;
+    auto consider = [&](const std::string& text) {
+        if (text.empty()) return;
+        need = std::max(need, static_cast<int>(std::ceil(LabelFit::TextWidth(text, tiny))));
     };
-    needChars(options.dateText.empty() ? std::string("Date:") : options.dateText);
-    needChars(options.referenceText.empty() ? std::string("Ref:") : options.referenceText);
-    needChars(options.qtyText);
-    if (options.hasExpiry && !options.expiryText.empty()) needChars(options.expiryText);
-    return rightChars;
-}
-
-/// Width in dots the right-column texts (Date / Ref / Qty / Expiry) need on
-/// one line at `tiny`'s glyph advance.
-int RightColumnNeeded(int rightChars, const LabelFit::ScaledFont& tiny) {
-    return static_cast<int>(std::ceil(rightChars * LabelFit::Advance(tiny)));
+    consider(options.dateText.empty() ? std::string("Date:") : options.dateText);
+    consider(options.referenceText.empty() ? std::string("Ref:") : options.referenceText);
+    consider(options.qtyText);
+    if (options.hasExpiry && !options.expiryText.empty()) consider(options.expiryText);
+    return need;
 }
 
 /// Right column width shared by the header band (date/ref) and the items band
 /// (qty/expiry): a third of the label - 2:1 in favour of the address / item
-/// name - widened up to 45% only when those right-column texts need the room
-/// even at the smallest tiny size.
-int DispensingRightColumnWidth(int widthDots, int rightChars,
+/// name - widened up to 45% only when the measured right-column texts need
+/// the room.
+int DispensingRightColumnWidth(int widthDots, const LabelFit::Options& options,
                                const LabelFit::ScaledFont& tiny) {
-    return ClampInt(std::max(widthDots / 3, RightColumnNeeded(rightChars, tiny)),
+    return ClampInt(std::max(widthDots / 3, RightColumnNeeded(options, tiny)),
                     (widthDots * 28) / 100, (widthDots * 45) / 100);
 }
 
@@ -273,14 +367,14 @@ int DispensingRightColumnWidth(int widthDots, int rightChars,
 /// column then widens instead (up to 45%).
 LabelFit::ScaledFont FitTinyToRightColumn(const std::vector<LabelFit::ScaledFont>& tinyOptions,
                                           const LabelFit::ScaledFont& target, int widthDots,
-                                          int rightChars, int minLine) {
+                                          const LabelFit::Options& options, int minLine) {
     const int column = widthDots / 3;
-    if (RightColumnNeeded(rightChars, target) <= column) return target;
+    if (RightColumnNeeded(options, target) <= column) return target;
     const LabelFit::ScaledFont* best = nullptr;
     for (const auto& font : tinyOptions) {
         if (font.charWidth <= 0 || font.lineHeight <= 0) continue;
         if (font.lineHeight < minLine) continue;
-        if (RightColumnNeeded(rightChars, font) > column) continue;
+        if (RightColumnNeeded(options, font) > column) continue;
         if (!best || font.lineHeight > best->lineHeight) best = &font;
     }
     return best ? *best : target;
@@ -297,8 +391,7 @@ LabelFit::ScaledFont PickAddressFont(const std::vector<LabelFit::ScaledFont>& ti
                                      const std::string& address, int minLine) {
     if (address.empty()) return target;
     auto lineCount = [&](const LabelFit::ScaledFont& font) {
-        return static_cast<int>(
-            LabelFit::WrapString(address, LabelFit::CharsPerLine(widthDots, font)).size());
+        return static_cast<int>(LabelFit::WrapText(address, widthDots, font).size());
     };
     if (lineCount(target) <= 2) return target;
     const LabelFit::ScaledFont* best = nullptr;
@@ -335,8 +428,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
                                   int gap) {
     LabelFit::Result result;
     const int bodyW = std::max(1, spec.bodyFont.charWidth);
-    const int bannerCharsPerLine = LabelFit::CharsPerLine(widthDots, spec.bannerFont);
-    const int boxCharsPerLine = LabelFit::CharsPerLine(std::max(1, widthDots - 4), spec.bodyFont);
 
     result.gap = gap;
     result.bannerFont = spec.bannerFont;
@@ -360,41 +451,42 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
 
     // ---- Column split shared by the header band and the items band --------
     // 2:1 in favour of the left column (address / item name): the right column
-    // is a third of the width unless Date/Ref/Qty/Expiry need more room.
+    // is a third of the width unless the measured Date/Ref/Qty/Expiry texts
+    // need more room.
     const int colGap = std::max(2, gap);
     const int rightColumnWidth =
-        DispensingRightColumnWidth(widthDots, DispensingRightChars(options), spec.tinyFont);
+        DispensingRightColumnWidth(widthDots, options, spec.tinyFont);
     const int leftWidth = std::max(bodyW, widthDots - rightColumnWidth - colGap);
-    // Full-width blocks (patient, instruction, footer) wrap at the label
-    // width; the item name wraps inside the left column, the address at the
-    // address font's advance.
-    const int fullCharsPerLine = LabelFit::CharsPerLine(widthDots, spec.bodyFont);
-    const int itemCharsPerLine = LabelFit::CharsPerLine(leftWidth, spec.itemFont);
-    const int addressCharsPerLine = LabelFit::CharsPerLine(leftWidth, spec.addressFont);
-    const int rightTinyChars = LabelFit::CharsPerLine(rightColumnWidth, spec.tinyFont);
     const int tinyGap = std::max(1, spec.tinyFont.lineGap);
     result.columnGap = colGap;
     result.rightColumnWidth = rightColumnWidth;
 
+    // Every block wraps at the width of the column it is printed in, measured
+    // with the font's glyph advances (see WrapText).
+    const int boxWidth = std::max(1, widthDots - 4);
+
     // ---- Banner: outlet name, bigger font, centred and reversed ------------
-    const int bannerLines = options.supplierName.empty()
-                                ? 1
-                                : std::max(1, WrapCount(options.supplierName, bannerCharsPerLine));
+    const int bannerLines =
+        options.supplierName.empty()
+            ? 1
+            : std::max(1, LineCount(options.supplierName, widthDots, spec.bannerFont));
     const int bannerHeight = BlockHeight(bannerLines, spec.bannerFont) + 2;
 
     // ---- Header band: address (left) | date / ref (right) ------------------
     const int supplierAddressLines =
         options.supplierAddress.empty()
             ? 0
-            : std::max(1, WrapCount(options.supplierAddress, addressCharsPerLine));
+            : std::max(1, LineCount(options.supplierAddress, leftWidth, spec.addressFont));
     const int supplierAddressHeight = BlockHeight(supplierAddressLines, spec.addressFont);
-    const int dateLines = (options.dateBlank || options.dateText.empty())
-                              ? 1
-                              : std::max(1, WrapCount(options.dateText, rightTinyChars));
+    const int dateLines =
+        (options.dateBlank || options.dateText.empty())
+            ? 1
+            : std::max(1, LineCount(options.dateText, rightColumnWidth, spec.tinyFont));
     const int dateHeight = BlockHeight(dateLines, spec.tinyFont);
-    const int refLines = (options.referenceBlank || options.referenceText.empty())
-                             ? 1
-                             : std::max(1, WrapCount(options.referenceText, rightTinyChars));
+    const int refLines =
+        (options.referenceBlank || options.referenceText.empty())
+            ? 1
+            : std::max(1, LineCount(options.referenceText, rightColumnWidth, spec.tinyFont));
     const int refHeight = BlockHeight(refLines, spec.tinyFont);
     const int rightHeaderHeight = dateHeight + tinyGap + refHeight;
     const int headerHeight = std::max(supplierAddressHeight, rightHeaderHeight);
@@ -404,28 +496,32 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     int patientLines = 0;
     int patientHeight = 0;
     if (options.hasPatient) {
-        patientLines = (options.patientBlank || options.patientName.empty())
-                           ? 1
-                           : std::max(1, WrapCount(options.patientName, fullCharsPerLine));
+        patientLines =
+            (options.patientBlank || options.patientName.empty())
+                ? 1
+                : std::max(1, LineCount(options.patientName, widthDots, spec.bodyFont));
         patientHeight = BlockHeight(patientLines, spec.bodyFont);
         if (options.patientBlank) patientHeight += std::max(2, spec.bodyFont.lineHeight / 2);
     }
 
     // ---- Items band: item name (left, bigger font) | qty + packing / expiry
     // (right, tiny) ----------------------------------------------------------
-    const int itemLines = options.itemName.empty()
-                              ? 1
-                              : std::max(1, WrapCount(options.itemName, itemCharsPerLine));
+    const int itemLines =
+        options.itemName.empty()
+            ? 1
+            : std::max(1, LineCount(options.itemName, leftWidth, spec.itemFont));
     const int itemHeight = BlockHeight(itemLines, spec.itemFont);
-    const int qtyLines = options.qtyText.empty()
-                             ? 1
-                             : std::max(1, WrapCount(options.qtyText, rightTinyChars));
+    const int qtyLines =
+        options.qtyText.empty()
+            ? 1
+            : std::max(1, LineCount(options.qtyText, rightColumnWidth, spec.tinyFont));
     const int qtyHeight = BlockHeight(qtyLines, spec.tinyFont);
-    const int expiryLines = options.hasExpiry
-                                ? (options.expiryText.empty()
-                                       ? 1
-                                       : std::max(1, WrapCount(options.expiryText, rightTinyChars)))
-                                : 0;
+    const int expiryLines =
+        options.hasExpiry
+            ? (options.expiryText.empty()
+                   ? 1
+                   : std::max(1, LineCount(options.expiryText, rightColumnWidth, spec.tinyFont)))
+            : 0;
     const int expiryHeight = BlockHeight(expiryLines, spec.tinyFont);
     const int rightItemHeight = qtyHeight + (expiryLines > 0 ? tinyGap + expiryHeight : 0);
     const int itemBandHeight = std::max(itemHeight, rightItemHeight);
@@ -433,7 +529,7 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     // ---- Instruction, warning box and footer -------------------------------
     int instructionLines = 0;
     if (!options.instruction.empty()) {
-        instructionLines = std::max(1, WrapCount(options.instruction, fullCharsPerLine));
+        instructionLines = std::max(1, LineCount(options.instruction, widthDots, spec.bodyFont));
     }
     const int instructionHeight = BlockHeight(instructionLines, spec.bodyFont);
     int warningLines = 0;
@@ -441,20 +537,23 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     if (options.hasWarning) {
         warningLines = options.warningText.empty()
                            ? 1
-                           : std::max(1, WrapCount(options.warningText, boxCharsPerLine));
+                           : std::max(1, LineCount(options.warningText, boxWidth, spec.bodyFont));
         warningHeight = BlockHeight(warningLines, spec.bodyFont) + 4;  // 2-dot border inset top/bottom
     }
-    const int poisonLines = options.isPoison
-                                ? (options.poisonText.empty()
-                                       ? 1
-                                       : std::max(1, WrapCount(options.poisonText, fullCharsPerLine)))
-                                : 0;
-    const int externalEnLines = options.externalText.empty()
-                                    ? 0
-                                    : std::max(1, WrapCount(options.externalText, fullCharsPerLine));
-    const int externalMsLines = options.externalTextMs.empty()
-                                    ? 0
-                                    : std::max(1, WrapCount(options.externalTextMs, fullCharsPerLine));
+    const int poisonLines =
+        options.isPoison
+            ? (options.poisonText.empty()
+                   ? 1
+                   : std::max(1, LineCount(options.poisonText, widthDots, spec.bodyFont)))
+            : 0;
+    const int externalEnLines =
+        options.externalText.empty()
+            ? 0
+            : std::max(1, LineCount(options.externalText, widthDots, spec.bodyFont));
+    const int externalMsLines =
+        options.externalTextMs.empty()
+            ? 0
+            : std::max(1, LineCount(options.externalTextMs, widthDots, spec.bodyFont));
     const int externalLines = externalEnLines + externalMsLines;
     const int poisonHeight = BlockHeight(poisonLines, spec.bodyFont);
     const int externalHeight = BlockHeight(externalLines, spec.bodyFont);
@@ -555,10 +654,12 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
     }
 
     const int dpm = std::max(1, options.dotsPerMm);
-    // Physical legibility floor: a body line must stay at least 1.5 mm tall and
-    // the tiny header lines at least 1.0 mm, converted to dots for this head.
-    const int minBodyLine = std::max(8, static_cast<int>(std::lround(1.5 * dpm)));
-    const int minTinyLine = std::max(6, static_cast<int>(std::lround(1.0 * dpm)));
+    // Legibility floor: no text line may be shorter than 1.5 mm (12 dots at
+    // 203 dpi, 18 at 300 dpi). Below that a 203 dpi head only has 7-9 dot
+    // glyphs left - their counters close up and the text reads as blobs, so
+    // body and small text share the same floor.
+    const int minBodyLine = std::max(10, static_cast<int>(std::lround(1.5 * dpm)));
+    const int minTinyLine = minBodyLine;
     constexpr double kMaxGrowth = 2.0;
 
     auto maxLineFor = [&](int baseH, int minLine) {
@@ -652,15 +753,14 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
                                     fonts.lineGap, ratio * kItemScale, minBodyLine, kItemScale);
         spec.tinyFont = pickNearest(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0,
                                     ratio, minTinyLine);
-        const int rightChars = DispensingRightChars(options);
         spec.tinyFont =
-            FitTinyToRightColumn(choices.tiny, spec.tinyFont, widthDots, rightChars, minTinyLine);
+            FitTinyToRightColumn(choices.tiny, spec.tinyFont, widthDots, options, minTinyLine);
         // The address gets the 2:1 left column; step its font down when that
         // is what keeps the supplier address on two lines (see PickAddressFont).
         const int addressColumnWidth =
             std::max(std::max(1, spec.bodyFont.charWidth),
                      widthDots -
-                         DispensingRightColumnWidth(widthDots, rightChars, spec.tinyFont) -
+                         DispensingRightColumnWidth(widthDots, options, spec.tinyFont) -
                          std::max(2, gap));
         spec.addressFont = PickAddressFont(choices.tiny, spec.tinyFont, addressColumnWidth,
                                            options.supplierAddress, minTinyLine);

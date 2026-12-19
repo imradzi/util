@@ -22,6 +22,22 @@ struct Fonts {
     int priceCharWidth {12};
 };
 
+/// Glyph advances of a proportional font, in 1/1000 of the font's cell width
+/// (the `w` of ZPL/PPLZ `^A0,h,w` - the font's em size on the printer), indexed
+/// by ASCII code. Codes outside the table use `other`. A font without a table
+/// is fixed pitch: every glyph advances one whole cell.
+struct GlyphMetrics {
+    unsigned short advance[128] {};
+    unsigned short other {1000};
+};
+
+/// CG Triumvirate Bold Condensed - the proportional face ZPL/PPLZ printers use
+/// as font "0". The advances are the Arial Narrow Bold-compatible metrics
+/// (Liberation Sans Narrow Bold) in 1/1000 em; checked against the Argox
+/// CX-2040 printouts (LBL000003/LBL000005): 18 strings, predicted widths
+/// within 3 dots of the measured ink.
+const GlyphMetrics& TriumvirateBoldCondensed();
+
 /// One printable font size: the protocol font id plus the scaling factors and
 /// the resulting glyph metrics in dots. `fontIndex < 0` means "the caller's
 /// default font at this size" (used by the preview and as the fallback when a
@@ -33,29 +49,24 @@ struct ScaledFont {
     int charWidth {0};
     int lineHeight {0};
     int lineGap {0};
-    /// Average glyph advance as a fraction of `charWidth`. A fixed-pitch font
-    /// advances one whole cell (1.0). The ZPL/PPLZ scalable font "0" (CG
-    /// Triumvirate Bold Condensed) is proportional: measured on an Argox
-    /// CX-2040 printout, 18 characters emitted on a `^A0N,10,8` cell printed
-    /// 79 dots wide (~4.4 dots/char, 0.55 of the cell; digits and capitals
-    /// reach 0.62). Wrapping on the cell width left half of every line empty
-    /// and broke the address into twice as many lines as it needs.
-    double advanceRatio {1.0};
+    /// Per-glyph advances for a proportional font; nullptr means fixed pitch
+    /// (every glyph advances `charWidth`).
+    const GlyphMetrics* glyphs {nullptr};
 };
 
-/// Average glyph advance in dots for wrapping and alignment.
-inline double Advance(const ScaledFont& font) {
-    if (font.charWidth <= 0) return 1.0;
-    const double ratio = font.advanceRatio > 0.0 ? font.advanceRatio : 1.0;
-    const double advance = font.charWidth * ratio;
-    return advance < 1.0 ? 1.0 : advance;
-}
+/// Width in dots of one character at `font`.
+double GlyphAdvance(char ch, const ScaledFont& font);
 
-/// Characters that fit on one line of `widthDots` at the font's advance.
-inline int CharsPerLine(int widthDots, const ScaledFont& font) {
-    const int count = static_cast<int>(static_cast<double>(widthDots) / Advance(font));
-    return count < 1 ? 1 : count;
-}
+/// Width in dots of `text` at `font` - the sum of its glyph advances. Fixed
+/// pitch fonts measure one whole cell per character.
+double TextWidth(const std::string& text, const ScaledFont& font);
+
+/// Word-wraps `text` so that every line measures at most `widthDots` at
+/// `font`. Whitespace runs collapse to one space; a word wider than a line is
+/// broken between characters. Nothing is dropped, and `text` is the only
+/// thing that decides where the lines break - no character count is assumed.
+std::vector<std::string> WrapText(const std::string& text, int widthDots,
+                                  const ScaledFont& font);
 
 /// Sizes the printer language can actually produce for each dispensing role.
 /// Lists may be in any order; an empty list falls back to the base `Fonts`
