@@ -223,32 +223,38 @@ std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
 }
 
 const GlyphMetrics& TriumvirateBoldCondensed() {
-    // Advances in 1/1000 of the cell width (em), ASCII 32..126: the
-    // Arial-Narrow-Bold-compatible metrics of Liberation Sans Narrow Bold,
-    // which match the Argox font "0" printout. Digits are 456, space 228,
-    // capitals 501-774 ('W' is the widest letter, '@' the widest glyph 800).
+    // Advances in 1/1000 of the cell width (em), ASCII 32..126. Measured from
+    // the ZPL emulator's scalable font "0" (`^A0N,20,20`): the advance of each
+    // glyph was taken from the ink width of 1 vs 11 copies, so the table is the
+    // printer's real output, not the nominal typeface metrics. Digits are 480,
+    // space 295, capitals 500-810 ('W' is the widest letter). The punctuation
+    // is noticeably wider than Liberation Sans Narrow's: the emulator draws '-'
+    // as a long dash (~0.9 em; 905) and '=', '+', '<', '>' around a full em -
+    // measuring those as narrow made a date like "EXP: 07-01-2027" 15 dots
+    // shorter than it really prints, which broke the right-aligned expiry and
+    // the two-column items band.
     static const GlyphMetrics metrics = [] {
         GlyphMetrics m;
         static const unsigned short kAscii[] = {
-            228, 273, 389, 456, 456, 729, 592, 195,   // ! " # $ % & '
-            273, 273, 319, 479, 228, 273, 228, 228,   // ( ) * + , - . /
-            456, 456, 456, 456, 456, 456, 456, 456,   // 0..7
-            456, 456, 273, 273, 479, 479, 479, 501,   // 8 9 : ; < = > ?
-            800, 592, 592, 592, 592, 547, 501, 638,   // @ A B C D E F G
-            592, 228, 456, 592, 501, 683, 592, 638,   // H I J K L M N O
-            547, 638, 592, 547, 501, 592, 547, 774,   // P Q R S T U V W
-            547, 547, 501, 273, 228, 273, 479, 456,   // X Y Z [ \ ] ^ _
-            273, 456, 501, 456, 501, 456, 273, 501,   // ` a b c d e f g
-            501, 228, 228, 456, 228, 729, 501, 501,   // h i j k l m n o
-            501, 501, 319, 456, 273, 501, 456, 638,   // p q r s t u v w
-            456, 456, 410, 319, 230, 319, 479          // x y z { | } ~
+            295, 295, 480, 480, 480, 905, 610, 295,   // ! " # $ % & '
+            295, 295, 480, 905, 295, 905, 295, 295,   // ( ) * + , - . /
+            480, 480, 480, 480, 480, 480, 480, 480,   // 0..7
+            480, 480, 295, 295, 995, 905, 995, 440,   // 8 9 : ; < = > ?
+            905, 555, 555, 535, 590, 500, 500, 590,   // @ A B C D E F G
+            610, 275, 440, 555, 480, 755, 610, 570,   // H I J K L M N O
+            555, 570, 590, 535, 500, 610, 535, 810,   // P Q R S T U V W
+            555, 555, 500, 295, 480, 295, 479, 500,   // X Y Z [ \ ] ^ _
+            295, 460, 500, 440, 500, 480, 275, 500,   // ` a b c d e f g
+            500, 260, 260, 440, 260, 755, 500, 480,   // h i j k l m n o
+            500, 500, 330, 425, 275, 500, 440, 665,   // p q r s t u v w
+            440, 440, 385, 500, 500, 500, 479          // x y z { | } ~
         };
         for (int i = 0; i < 95; ++i) m.advance[32 + i] = kAscii[i];
         // Control codes and DEL are never printed; give them the digit width
         // so they cannot under-measure. Non-ASCII bytes use `other`.
-        for (int i = 0; i < 32; ++i) m.advance[i] = 456;
-        m.advance[127] = 456;
-        m.other = 501;
+        for (int i = 0; i < 32; ++i) m.advance[i] = 480;
+        m.advance[127] = 480;
+        m.other = 500;
         return m;
     }();
     return metrics;
