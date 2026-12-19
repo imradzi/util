@@ -33,7 +33,29 @@ struct ScaledFont {
     int charWidth {0};
     int lineHeight {0};
     int lineGap {0};
+    /// Average glyph advance as a fraction of `charWidth`. A fixed-pitch font
+    /// advances one whole cell (1.0). The ZPL/PPLZ scalable font "0" (CG
+    /// Triumvirate Bold Condensed) is proportional: measured on an Argox
+    /// CX-2040 printout, 18 characters emitted on a `^A0N,10,8` cell printed
+    /// 79 dots wide (~4.4 dots/char, 0.55 of the cell; digits and capitals
+    /// reach 0.62). Wrapping on the cell width left half of every line empty
+    /// and broke the address into twice as many lines as it needs.
+    double advanceRatio {1.0};
 };
+
+/// Average glyph advance in dots for wrapping and alignment.
+inline double Advance(const ScaledFont& font) {
+    if (font.charWidth <= 0) return 1.0;
+    const double ratio = font.advanceRatio > 0.0 ? font.advanceRatio : 1.0;
+    const double advance = font.charWidth * ratio;
+    return advance < 1.0 ? 1.0 : advance;
+}
+
+/// Characters that fit on one line of `widthDots` at the font's advance.
+inline int CharsPerLine(int widthDots, const ScaledFont& font) {
+    const int count = static_cast<int>(static_cast<double>(widthDots) / Advance(font));
+    return count < 1 ? 1 : count;
+}
 
 /// Sizes the printer language can actually produce for each dispensing role.
 /// Lists may be in any order; an empty list falls back to the base `Fonts`
@@ -125,7 +147,9 @@ struct Result {
     /// Dispensing band geometry. The header band (address | date/ref) and the
     /// item band (name | qty / expiry) split the width into a left and a right
     /// column; the printer and preview draw the right column at the same
-    /// `rightColumnWidth` in both bands.
+    /// `rightColumnWidth` in both bands. It is a third of the width (2:1 in
+    /// favour of the address / item name), widened up to 45% only when the
+    /// right-column texts need it.
     int columnGap {0};
     int rightColumnWidth {0};
     int headerTop {0};
@@ -177,11 +201,14 @@ struct Result {
     int externalHeight {0};
 
     /// Chosen font options for the dispensing blocks. `itemFont` is bigger than
-    /// the body font so the item name stands out.
+    /// the body font so the item name stands out. `addressFont` is normally the
+    /// tiny font, stepped down when that is what it takes to keep the supplier
+    /// address on at most two lines.
     ScaledFont bannerFont;
     ScaledFont itemFont;
     ScaledFont bodyFont;
     ScaledFont tinyFont;
+    ScaledFont addressFont;
     ScaledFont qtyFont;
     int scalePercent {100};
 

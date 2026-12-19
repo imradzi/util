@@ -161,10 +161,28 @@ std::vector<std::string> WrapString(const std::string& str, int nCharPerLine) {
     std::vector<std::string> res;
     if (str.empty()) return res;
     nCharPerLine = std::max(1, nCharPerLine);
+    // Every whitespace run - CRLF, tabs, repeated spaces - collapses to one
+    // space: label text is drawn as single-line printer commands, so a line
+    // break inside the text (a pasted receipt header, Enter in the dosage
+    // warning) must flow as a space instead of reaching the printer, and the
+    // address has to wrap at the label width rather than at the breaks of its
+    // source.
+    std::string text;
+    text.reserve(str.size());
+    for (char ch : str) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc == ' ' || uc == '\t' || uc == '\r' || uc == '\n' || uc == '\v' || uc == '\f') {
+            if (!text.empty() && text.back() != ' ') text.push_back(' ');
+        } else {
+            text.push_back(ch);
+        }
+    }
+    while (!text.empty() && text.back() == ' ') text.pop_back();
+    if (text.empty()) return res;
     int currLen = 0;
     std::string currStr, buf, prevDelim;
     const int nMax = nCharPerLine - 1;
-    for (std::string::const_iterator it = str.begin(); it != str.end(); it++) {
+    for (std::string::const_iterator it = text.begin(); it != text.end(); it++) {
         if (currLen > nMax) {
             if (currStr.empty()) {  // word too long
                 res.emplace_back(buf);
@@ -214,8 +232,87 @@ struct DispensingSpec {
     LabelFit::ScaledFont itemFont;
     LabelFit::ScaledFont bodyFont;
     LabelFit::ScaledFont tinyFont;
+    LabelFit::ScaledFont addressFont;
     LabelFit::ScaledFont qtyFont;
 };
+
+/// Longest Date/Ref/Qty/Expiry string in characters - what the right column
+/// has to hold.
+int DispensingRightChars(const LabelFit::Options& options) {
+    int rightChars = 0;
+    auto needChars = [&](const std::string& text) {
+        rightChars = std::max(rightChars, static_cast<int>(text.size()));
+    };
+    needChars(options.dateText.empty() ? std::string("Date:") : options.dateText);
+    needChars(options.referenceText.empty() ? std::string("Ref:") : options.referenceText);
+    needChars(options.qtyText);
+    if (options.hasExpiry && !options.expiryText.empty()) needChars(options.expiryText);
+    return rightChars;
+}
+
+/// Width in dots the right-column texts (Date / Ref / Qty / Expiry) need on
+/// one line at `tiny`'s glyph advance.
+int RightColumnNeeded(int rightChars, const LabelFit::ScaledFont& tiny) {
+    return static_cast<int>(std::ceil(rightChars * LabelFit::Advance(tiny)));
+}
+
+/// Right column width shared by the header band (date/ref) and the items band
+/// (qty/expiry): a third of the label - 2:1 in favour of the address / item
+/// name - widened up to 45% only when those right-column texts need the room
+/// even at the smallest tiny size.
+int DispensingRightColumnWidth(int widthDots, int rightChars,
+                               const LabelFit::ScaledFont& tiny) {
+    return ClampInt(std::max(widthDots / 3, RightColumnNeeded(rightChars, tiny)),
+                    (widthDots * 28) / 100, (widthDots * 45) / 100);
+}
+
+/// Keeps the header split at 2:1 when the tiny size chosen from the body ratio
+/// would overflow the third-width right column: steps the tiny size down (never
+/// below the legibility floor) so Date / Ref / Qty / Expiry still fit on one
+/// line in their column. Returns `target` when no allowed size helps - the
+/// column then widens instead (up to 45%).
+LabelFit::ScaledFont FitTinyToRightColumn(const std::vector<LabelFit::ScaledFont>& tinyOptions,
+                                          const LabelFit::ScaledFont& target, int widthDots,
+                                          int rightChars, int minLine) {
+    const int column = widthDots / 3;
+    if (RightColumnNeeded(rightChars, target) <= column) return target;
+    const LabelFit::ScaledFont* best = nullptr;
+    for (const auto& font : tinyOptions) {
+        if (font.charWidth <= 0 || font.lineHeight <= 0) continue;
+        if (font.lineHeight < minLine) continue;
+        if (RightColumnNeeded(rightChars, font) > column) continue;
+        if (!best || font.lineHeight > best->lineHeight) best = &font;
+    }
+    return best ? *best : target;
+}
+
+/// The supplier address prints in at most two lines in the left column. Starts
+/// from the tiny size chosen for the rest of the small text; when that wraps
+/// the address onto more lines, picks the largest smaller tiny size that fits
+/// two (never below the legibility floor). When no size can hold it in two
+/// lines the smallest allowed size is used, so the address takes as few lines
+/// as the label allows. Every character is still printed - nothing is cut.
+LabelFit::ScaledFont PickAddressFont(const std::vector<LabelFit::ScaledFont>& tinyOptions,
+                                     const LabelFit::ScaledFont& target, int widthDots,
+                                     const std::string& address, int minLine) {
+    if (address.empty()) return target;
+    auto lineCount = [&](const LabelFit::ScaledFont& font) {
+        return static_cast<int>(
+            LabelFit::WrapString(address, LabelFit::CharsPerLine(widthDots, font)).size());
+    };
+    if (lineCount(target) <= 2) return target;
+    const LabelFit::ScaledFont* best = nullptr;
+    const LabelFit::ScaledFont* smallest = nullptr;
+    for (const auto& font : tinyOptions) {
+        if (font.charWidth <= 0 || font.lineHeight <= 0) continue;
+        if (font.lineHeight < minLine) continue;
+        if (!smallest || font.lineHeight < smallest->lineHeight) smallest = &font;
+        if (lineCount(font) <= 2 && (!best || font.lineHeight > best->lineHeight)) best = &font;
+    }
+    if (best) return *best;
+    if (smallest) return *smallest;
+    return target;
+}
 
 /// Lay out one fixed font combination. Every block is printed; an optional
 /// block (expiry, warning, poison, external-use) is absent only when its
@@ -224,11 +321,11 @@ struct DispensingSpec {
 ///
 /// Layout, top to bottom:
 ///   1. outlet name banner (full width, reversed)
-///   2. header band   - left: address wrapped, right top: date, right bottom: ref
+///   2. header band   - left (2/3): address wrapped, right (1/3): date / ref
 ///   3. patient line  (full width)
 ///   4. small separator rule between the patient and the item band
-///   5. items band    - left: item name (bigger font), right top: qty + packing,
-///                      right bottom: expiry
+///   5. items band    - left (2/3): item name (bigger font), right (1/3):
+///                      qty + packing / expiry
 ///   6. separator
 ///   7. instruction
 ///   8. warning box
@@ -238,17 +335,15 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
                                   int gap) {
     LabelFit::Result result;
     const int bodyW = std::max(1, spec.bodyFont.charWidth);
-    const int itemW = std::max(1, spec.itemFont.charWidth);
-    const int tinyW = std::max(1, spec.tinyFont.charWidth);
-    const int bannerW = std::max(1, spec.bannerFont.charWidth);
-    const int bannerCharsPerLine = std::max(1, widthDots / bannerW);
-    const int boxCharsPerLine = std::max(1, (widthDots - 4) / bodyW);
+    const int bannerCharsPerLine = LabelFit::CharsPerLine(widthDots, spec.bannerFont);
+    const int boxCharsPerLine = LabelFit::CharsPerLine(std::max(1, widthDots - 4), spec.bodyFont);
 
     result.gap = gap;
     result.bannerFont = spec.bannerFont;
     result.itemFont = spec.itemFont;
     result.bodyFont = spec.bodyFont;
     result.tinyFont = spec.tinyFont;
+    result.addressFont = spec.addressFont;
     result.qtyFont = spec.qtyFont;
     result.showBanner = true;
     result.showDate = true;
@@ -264,26 +359,19 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
                               : 100;
 
     // ---- Column split shared by the header band and the items band --------
-    // The right column holds Date / Ref in the header band and Qty / Expiry in
-    // the items band, so it is sized for the longest of those lines.
-    int rightChars = 0;
-    auto needChars = [&](const std::string& text) {
-        rightChars = std::max(rightChars, static_cast<int>(text.size()));
-    };
-    needChars(options.dateText.empty() ? std::string("Date:") : options.dateText);
-    needChars(options.referenceText.empty() ? std::string("Ref:") : options.referenceText);
-    needChars(options.qtyText);
-    if (options.hasExpiry && !options.expiryText.empty()) needChars(options.expiryText);
+    // 2:1 in favour of the left column (address / item name): the right column
+    // is a third of the width unless Date/Ref/Qty/Expiry need more room.
     const int colGap = std::max(2, gap);
     const int rightColumnWidth =
-        ClampInt(rightChars * tinyW, (widthDots * 28) / 100, (widthDots * 45) / 100);
+        DispensingRightColumnWidth(widthDots, DispensingRightChars(options), spec.tinyFont);
     const int leftWidth = std::max(bodyW, widthDots - rightColumnWidth - colGap);
     // Full-width blocks (patient, instruction, footer) wrap at the label
-    // width; only the item name wraps inside the items band's left column.
-    const int fullCharsPerLine = std::max(1, widthDots / bodyW);
-    const int itemCharsPerLine = std::max(1, leftWidth / itemW);
-    const int leftTinyChars = std::max(1, leftWidth / tinyW);
-    const int rightTinyChars = std::max(1, rightColumnWidth / tinyW);
+    // width; the item name wraps inside the left column, the address at the
+    // address font's advance.
+    const int fullCharsPerLine = LabelFit::CharsPerLine(widthDots, spec.bodyFont);
+    const int itemCharsPerLine = LabelFit::CharsPerLine(leftWidth, spec.itemFont);
+    const int addressCharsPerLine = LabelFit::CharsPerLine(leftWidth, spec.addressFont);
+    const int rightTinyChars = LabelFit::CharsPerLine(rightColumnWidth, spec.tinyFont);
     const int tinyGap = std::max(1, spec.tinyFont.lineGap);
     result.columnGap = colGap;
     result.rightColumnWidth = rightColumnWidth;
@@ -295,10 +383,11 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     const int bannerHeight = BlockHeight(bannerLines, spec.bannerFont) + 2;
 
     // ---- Header band: address (left) | date / ref (right) ------------------
-    const int supplierAddressLines = options.supplierAddress.empty()
-                                         ? 0
-                                         : std::max(1, WrapCount(options.supplierAddress, leftTinyChars));
-    const int supplierAddressHeight = BlockHeight(supplierAddressLines, spec.tinyFont);
+    const int supplierAddressLines =
+        options.supplierAddress.empty()
+            ? 0
+            : std::max(1, WrapCount(options.supplierAddress, addressCharsPerLine));
+    const int supplierAddressHeight = BlockHeight(supplierAddressLines, spec.addressFont);
     const int dateLines = (options.dateBlank || options.dateText.empty())
                               ? 1
                               : std::max(1, WrapCount(options.dateText, rightTinyChars));
@@ -563,6 +652,18 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
                                     fonts.lineGap, ratio * kItemScale, minBodyLine, kItemScale);
         spec.tinyFont = pickNearest(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0,
                                     ratio, minTinyLine);
+        const int rightChars = DispensingRightChars(options);
+        spec.tinyFont =
+            FitTinyToRightColumn(choices.tiny, spec.tinyFont, widthDots, rightChars, minTinyLine);
+        // The address gets the 2:1 left column; step its font down when that
+        // is what keeps the supplier address on two lines (see PickAddressFont).
+        const int addressColumnWidth =
+            std::max(std::max(1, spec.bodyFont.charWidth),
+                     widthDots -
+                         DispensingRightColumnWidth(widthDots, rightChars, spec.tinyFont) -
+                         std::max(2, gap));
+        spec.addressFont = PickAddressFont(choices.tiny, spec.tinyFont, addressColumnWidth,
+                                           options.supplierAddress, minTinyLine);
         spec.qtyFont = pickNearest(choices.qty, fonts.bodyCharWidth, fonts.bodyHeight,
                                    fonts.lineGap, ratio, minBodyLine);
         Result attempt = LayoutDispensing(widthDots, heightDots, fonts, options, spec, gap);
