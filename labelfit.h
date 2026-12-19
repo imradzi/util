@@ -122,6 +122,20 @@ struct Result {
     int poisonHeight {0};
     int contentHeight {0};
 
+    /// Dispensing band geometry. The header band (address | date/ref) and the
+    /// item band (name | qty / expiry) split the width into a left and a right
+    /// column; the printer and preview draw the right column at the same
+    /// `rightColumnWidth` in both bands.
+    int columnGap {0};
+    int rightColumnWidth {0};
+    int headerTop {0};
+    int headerHeight {0};
+    int itemBandTop {0};
+    int itemBandHeight {0};
+    int qtyTop {0};
+    int qtyLines {0};
+    int qtyHeight {0};
+
     /// Dispensing block positions (dots from the top of the printable area).
     int dateTop {0};
     int expiryTop {0};

@@ -221,6 +221,17 @@ struct DispensingSpec {
 /// optional block (expiry, warning, poison, external-use) is absent only when
 /// its content is not set. `refused` is set when the required height exceeds
 /// the printable height (positions stay unset then).
+///
+/// Layout, top to bottom:
+///   1. outlet name banner (full width, reversed)
+///   2. header band   - left: address wrapped, right top: date, right bottom: ref
+///   3. patient line  (full width)
+///   4. items band    - left: item name, right top: qty + packing, right bottom: expiry
+///   5. separator
+///   6. instruction
+///   7. warning box
+///   8. footer        - controlled-drug line / external-use warning (reversed)
+///   9. quantity barcode pinned to the bottom edge
 LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit::Fonts& fonts,
                                   const LabelFit::Options& options, const DispensingSpec& spec,
                                   int gap) {
@@ -228,8 +239,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     const int bodyW = std::max(1, spec.bodyFont.charWidth);
     const int tinyW = std::max(1, spec.tinyFont.charWidth);
     const int bannerW = std::max(1, spec.bannerFont.charWidth);
-    const int charsPerLine = std::max(1, widthDots / bodyW);
-    const int tinyCharsPerLine = std::max(1, widthDots / tinyW);
     const int bannerCharsPerLine = std::max(1, widthDots / bannerW);
     const int boxCharsPerLine = std::max(1, (widthDots - 4) / bodyW);
 
@@ -251,47 +260,89 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
                               ? static_cast<int>(std::lround(100.0 * spec.bodyFont.lineHeight / fonts.bodyHeight))
                               : 100;
 
-    // Supplier block: outlet name (banner) plus the receipt-header rows
-    // concatenated into one address line.
+    // ---- Column split shared by the header band and the items band --------
+    // The right column holds Date / Ref in the header band and Qty / Expiry in
+    // the items band, so it is sized for the longest of those lines.
+    int rightChars = 0;
+    auto needChars = [&](const std::string& text) {
+        rightChars = std::max(rightChars, static_cast<int>(text.size()));
+    };
+    needChars(options.dateText.empty() ? std::string("Date:") : options.dateText);
+    needChars(options.referenceText.empty() ? std::string("Ref:") : options.referenceText);
+    needChars(options.qtyText);
+    if (options.hasExpiry && !options.expiryText.empty()) needChars(options.expiryText);
+    const int colGap = std::max(2, gap);
+    const int rightColumnWidth =
+        ClampInt(rightChars * tinyW, (widthDots * 28) / 100, (widthDots * 45) / 100);
+    const int leftWidth = std::max(bodyW, widthDots - rightColumnWidth - colGap);
+    // Full-width blocks (patient, instruction, footer) wrap at the label
+    // width; only the item name wraps inside the items band's left column.
+    const int fullCharsPerLine = std::max(1, widthDots / bodyW);
+    const int itemCharsPerLine = std::max(1, leftWidth / bodyW);
+    const int leftTinyChars = std::max(1, leftWidth / tinyW);
+    const int rightTinyChars = std::max(1, rightColumnWidth / tinyW);
+    const int tinyGap = std::max(1, spec.tinyFont.lineGap);
+    result.columnGap = colGap;
+    result.rightColumnWidth = rightColumnWidth;
+
+    // ---- Banner: outlet name, bigger font, centred and reversed ------------
     const int bannerLines = options.supplierName.empty()
                                 ? 1
                                 : std::max(1, WrapCount(options.supplierName, bannerCharsPerLine));
+    const int bannerHeight = BlockHeight(bannerLines, spec.bannerFont) + 2;
+
+    // ---- Header band: address (left) | date / ref (right) ------------------
     const int supplierAddressLines = options.supplierAddress.empty()
                                          ? 0
-                                         : std::max(1, WrapCount(options.supplierAddress, tinyCharsPerLine));
-    const int bannerHeight = BlockHeight(bannerLines, spec.bannerFont) + 2;
+                                         : std::max(1, WrapCount(options.supplierAddress, leftTinyChars));
     const int supplierAddressHeight = BlockHeight(supplierAddressLines, spec.tinyFont);
+    const int dateLines = (options.dateBlank || options.dateText.empty())
+                              ? 1
+                              : std::max(1, WrapCount(options.dateText, rightTinyChars));
+    const int dateHeight = BlockHeight(dateLines, spec.tinyFont);
+    const int refLines = (options.referenceBlank || options.referenceText.empty())
+                             ? 1
+                             : std::max(1, WrapCount(options.referenceText, rightTinyChars));
+    const int refHeight = BlockHeight(refLines, spec.tinyFont);
+    const int rightHeaderHeight = dateHeight + tinyGap + refHeight;
+    const int headerHeight = std::max(supplierAddressHeight, rightHeaderHeight);
 
-    // Patient, date and reference lines. Empty text on a pre-printed label
-    // still reserves a full line to write on by hand (the patient line is a
-    // little taller so there is room for a name).
+    // ---- Patient line. Empty on a pre-printed label still reserves a full
+    // body line to write on by hand (a little taller for a name). -----------
     int patientLines = 0;
     int patientHeight = 0;
     if (options.hasPatient) {
         patientLines = (options.patientBlank || options.patientName.empty())
                            ? 1
-                           : std::max(1, WrapCount(options.patientName, charsPerLine));
+                           : std::max(1, WrapCount(options.patientName, fullCharsPerLine));
         patientHeight = BlockHeight(patientLines, spec.bodyFont);
         if (options.patientBlank) patientHeight += std::max(2, spec.bodyFont.lineHeight / 2);
     }
-    const int dateLines = (options.dateBlank || options.dateText.empty())
-                              ? 1
-                              : std::max(1, WrapCount(options.dateText, charsPerLine));
-    const int refLines = (options.referenceBlank || options.referenceText.empty())
-                             ? 1
-                             : std::max(1, WrapCount(options.referenceText, charsPerLine));
+
+    // ---- Items band: item name (left) | qty + packing / expiry (right) -----
     const int itemLines = options.itemName.empty()
                               ? 1
-                              : std::max(1, WrapCount(options.itemName, charsPerLine));
-    int instructionLines = 0;
-    if (!options.instruction.empty()) {
-        instructionLines = std::max(1, WrapCount(options.instruction, charsPerLine));
-    }
+                              : std::max(1, WrapCount(options.itemName, itemCharsPerLine));
+    const int itemHeight = BlockHeight(itemLines, spec.bodyFont);
+    const int qtyLines = options.qtyText.empty()
+                             ? 1
+                             : std::max(1, WrapCount(options.qtyText, rightTinyChars));
+    const int qtyHeight = BlockHeight(qtyLines, spec.tinyFont);
     const int expiryLines = options.hasExpiry
                                 ? (options.expiryText.empty()
                                        ? 1
-                                       : std::max(1, WrapCount(options.expiryText, tinyCharsPerLine)))
+                                       : std::max(1, WrapCount(options.expiryText, rightTinyChars)))
                                 : 0;
+    const int expiryHeight = BlockHeight(expiryLines, spec.tinyFont);
+    const int rightItemHeight = qtyHeight + (expiryLines > 0 ? tinyGap + expiryHeight : 0);
+    const int itemBandHeight = std::max(itemHeight, rightItemHeight);
+
+    // ---- Instruction, warning box and footer -------------------------------
+    int instructionLines = 0;
+    if (!options.instruction.empty()) {
+        instructionLines = std::max(1, WrapCount(options.instruction, fullCharsPerLine));
+    }
+    const int instructionHeight = BlockHeight(instructionLines, spec.bodyFont);
     int warningLines = 0;
     int warningHeight = 0;
     if (options.hasWarning) {
@@ -303,21 +354,15 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     const int poisonLines = options.isPoison
                                 ? (options.poisonText.empty()
                                        ? 1
-                                       : std::max(1, WrapCount(options.poisonText, charsPerLine)))
+                                       : std::max(1, WrapCount(options.poisonText, fullCharsPerLine)))
                                 : 0;
     const int externalEnLines = options.externalText.empty()
                                     ? 0
-                                    : std::max(1, WrapCount(options.externalText, charsPerLine));
+                                    : std::max(1, WrapCount(options.externalText, fullCharsPerLine));
     const int externalMsLines = options.externalTextMs.empty()
                                     ? 0
-                                    : std::max(1, WrapCount(options.externalTextMs, charsPerLine));
+                                    : std::max(1, WrapCount(options.externalTextMs, fullCharsPerLine));
     const int externalLines = externalEnLines + externalMsLines;
-
-    const int dateHeight = BlockHeight(dateLines, spec.bodyFont);
-    const int refHeight = BlockHeight(refLines, spec.bodyFont);
-    const int itemHeight = BlockHeight(itemLines, spec.bodyFont);
-    const int instructionHeight = BlockHeight(instructionLines, spec.bodyFont);
-    const int expiryHeight = BlockHeight(expiryLines, spec.tinyFont);
     const int poisonHeight = BlockHeight(poisonLines, spec.bodyFont);
     const int externalHeight = BlockHeight(externalLines, spec.bodyFont);
     constexpr int kSeparatorHeight = 2;
@@ -326,14 +371,18 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     result.bannerHeight = bannerHeight;
     result.supplierAddressLines = supplierAddressLines;
     result.supplierAddressHeight = supplierAddressHeight;
+    result.headerHeight = headerHeight;
     result.patientLines = patientLines;
     result.patientHeight = patientHeight;
     result.dateLines = dateLines;
     result.dateHeight = dateHeight;
     result.refLines = refLines;
     result.refHeight = refHeight;
+    result.itemBandHeight = itemBandHeight;
     result.itemLines = itemLines;
     result.itemHeight = itemHeight;
+    result.qtyLines = qtyLines;
+    result.qtyHeight = qtyHeight;
     result.instructionLines = instructionLines;
     result.instructionHeight = instructionHeight;
     result.expiryLines = expiryLines;
@@ -350,43 +399,37 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     result.nameBlockHeight = patientHeight;  // patient block (legacy field)
     result.barcodeHeight = spec.barcodeHeight;
 
-    // Top stack, top-down: supplier, patient, date/reference, medicine,
-    // separator, directions, expiry.
+    // ---- Top stack, top-down ------------------------------------------------
     int y = 0;
     result.bannerTop = y;
     y += bannerHeight + gap;
-    if (supplierAddressLines > 0) {
-        result.supplierAddressTop = y;
-        y += supplierAddressHeight + gap;
-    }
+    result.headerTop = y;
+    result.supplierAddressTop = y;
+    result.dateTop = y;
+    result.refTop = y + dateHeight + tinyGap;
+    y += headerHeight + gap;
     if (options.hasPatient) {
         result.patientTop = y;
         y += patientHeight + gap;
     }
-    result.dateTop = y;
-    y += dateHeight + gap;
-    result.refTop = y;
-    y += refHeight + gap;
+    result.itemBandTop = y;
     result.itemTop = y;
-    y += itemHeight + gap;
+    result.qtyTop = y;
+    result.expiryTop = expiryLines > 0 ? y + itemBandHeight - expiryHeight : y;
+    y += itemBandHeight + gap;
     result.separatorTop = y;
     y += kSeparatorHeight + gap;
     if (instructionLines > 0) {
         result.instructionTop = y;
         y += instructionHeight + gap;
     }
-    if (expiryLines > 0) {
-        result.expiryTop = y;
-        y += expiryHeight + gap;
-    }
     const int topEnd = y;
 
-    // Bottom stack, top-down: controlled-drug line, external-use warning,
-    // dosage warning box, barcode.
+    // ---- Bottom stack (bottom-anchored, top-down: warning box, footer, bar) -
     int bottomNeed = spec.barcodeHeight;
     if (options.hasWarning) bottomNeed += gap + warningHeight;
-    if (externalLines > 0) bottomNeed += gap + externalHeight;
     if (options.isPoison) bottomNeed += gap + poisonHeight;
+    if (externalLines > 0) bottomNeed += gap + externalHeight;
 
     const int totalRequired = topEnd + bottomNeed;
     result.contentHeight = totalRequired;
@@ -395,9 +438,11 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
         return result;
     }
 
-    // The block is bottom-anchored (the barcode pins to the bottom edge), so
-    // walk it top-down from the first dot it occupies.
     int stackTop = heightDots - bottomNeed;
+    if (options.hasWarning) {
+        result.warningTop = stackTop;
+        stackTop += warningHeight + gap;
+    }
     if (options.isPoison) {
         result.poisonTop = stackTop;
         stackTop += poisonHeight + gap;
@@ -405,10 +450,6 @@ LabelFit::Result LayoutDispensing(int widthDots, int heightDots, const LabelFit:
     if (externalLines > 0) {
         result.externalTop = stackTop;
         stackTop += externalHeight + gap;
-    }
-    if (options.hasWarning) {
-        result.warningTop = stackTop;
-        stackTop += warningHeight + gap;
     }
     result.barcodeTop = heightDots - spec.barcodeHeight;
     return result;
@@ -518,8 +559,11 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
                                  : 1.0;
         DispensingSpec spec;
         spec.bodyFont = body;
-        spec.bannerFont = pickNearest(choices.banner, fonts.bannerCharWidth, fonts.bannerHeight, 0,
-                                      ratio, minTinyLine);
+        // The outlet name header is the biggest text on the label: aim for
+        // 1.75x the chosen body height (the banner ladder caps at 2x body).
+        constexpr double kBannerScale = 1.75;
+        spec.bannerFont = pickNearest(choices.banner, fonts.bannerCharWidth, fonts.bodyHeight, 0,
+                                      ratio * kBannerScale, minTinyLine);
         spec.tinyFont = pickNearest(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0,
                                     ratio, minTinyLine);
         spec.qtyFont = pickNearest(choices.qty, fonts.bodyCharWidth, fonts.bodyHeight,
@@ -571,11 +615,12 @@ Result ComputeDispensing(int widthDots, int heightDots, const Fonts& fonts, cons
 
 FontChoices MakeScaledChoices(const Fonts& fonts) {
     FontChoices choices;
-    auto build = [](std::vector<ScaledFont>& out, int baseW, int baseH, int baseGap) {
+    auto build = [](std::vector<ScaledFont>& out, int baseW, int baseH, int baseGap,
+                    int maxMultiple) {
         if (baseH <= 0) return;
         if (baseW <= 0) baseW = std::max(1, baseH / 2);
         const int lo = std::max(4, baseH / 4);
-        const int hi = std::max(lo, baseH * 2 + 2);
+        const int hi = std::max(lo, baseH * maxMultiple + 2);
         for (int h = lo; h <= hi; h += 2) {
             const double ratio = static_cast<double>(h) / baseH;
             ScaledFont f;
@@ -588,10 +633,12 @@ FontChoices MakeScaledChoices(const Fonts& fonts) {
             out.push_back(f);
         }
     };
-    build(choices.banner, fonts.bannerCharWidth, fonts.bannerHeight, 0);
-    build(choices.body, fonts.bodyCharWidth, fonts.bodyHeight, fonts.lineGap);
-    build(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0);
-    build(choices.qty, fonts.bodyCharWidth, fonts.bodyHeight, fonts.lineGap);
+    // The banner can grow to 4x its base height: the header is the biggest
+    // text on the dispensing label.
+    build(choices.banner, fonts.bannerCharWidth, fonts.bannerHeight, 0, 4);
+    build(choices.body, fonts.bodyCharWidth, fonts.bodyHeight, fonts.lineGap, 2);
+    build(choices.tiny, fonts.tinyCharWidth, fonts.tinyHeight, 0, 2);
+    build(choices.qty, fonts.bodyCharWidth, fonts.bodyHeight, fonts.lineGap, 2);
     return choices;
 }
 
